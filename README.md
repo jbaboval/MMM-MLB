@@ -68,6 +68,8 @@ Add to your `config/config.js`:
 | `moduleWidth` | `270` | Module width in pixels. Set this to match your MagicMirror column. |
 | `webSearch` | `true` | In the offseason, let Claude search the web for trade and signing rumors. Requires web search to be enabled for your organization in the Claude Console. Set `false` to use official transactions only. |
 | `offseasonDailyRequests` | — | Optional lower daily cap for the offseason (each offseason call runs up to 4 web searches). |
+| `lockoutStart` | `"2026-12-02"` | While MLB players are locked out, show a lockout day counter instead of the AI insight (no Claude calls). Set `null` to turn off. |
+| `lockoutEnd` | `null` | First day the lockout is over, if you'd rather set it by hand. Normally not needed — the end is detected automatically. |
 | `debugPrompts` | `false` | Log the full prompt sent to Claude in the MagicMirror server log. |
 
 ### Team IDs
@@ -107,12 +109,19 @@ Offseason calls with web search cost more (search fees plus the search results a
 
 The last four insights are stored in the cache and included in each prompt with an instruction not to repeat them. In the offseason, each update also gets a different suggested topic (free-agent targets, trade fits, roster holes, arbitration decisions, prospects, rival moves, the market, payroll), and last season's ending is passed only as a one-line background note so the insight doesn't keep recapping the playoff exit.
 
+## Lockout
+
+From `lockoutStart` the card shows **MLB LOCKOUT** with a "DAY N" counter (the start date is day 1) in place of the AI insight, and Claude isn't called at all.
+
+MLB freezes major-league signings and trades during a lockout, so the module treats the lockout as over once 4 or more distinct MLB-level signings/trades show up in the league-wide transactions feed within 3 days. Through the whole 2021–22 lockout no 3-day window had more than 1; the first 3 days after it ended had 12. The detected end date is saved in the cache, and the next refresh makes a fresh Claude call. For two weeks after that, the prompt notes that the lockout just ended so the insight can frame the post-lockout rush.
+
 ## Cache file
 
 A `.mlb-cache.json` file is stored in the module directory. It holds:
 - Daily usage counter
 - Last generated insight (fallback when rate-limited)
 - The last four insights and the offseason topic rotation (for variety)
+- The date a lockout was detected as over
 - Previous day's standings (for change detection)
 
 This file is listed in `.gitignore`.

@@ -11,6 +11,8 @@ Module.register("MMM-MLB", {
     noonCheckInterval: 60 * 1000,     // How often to check for noon crossover (1 min)
     moduleWidth: 270,                 // Width in pixels — set to match your column
     webSearch: true,                  // Offseason: let Claude web-search for trade/signing rumors
+    lockoutStart: "2026-12-02",       // Show a lockout day counter (no AI) from this date…
+    lockoutEnd: null,                 // …until this date, or until MLB transactions resume (auto-detected)
     debugPrompts: false,              // Log the full prompt sent to Claude (server log)
   },
 
@@ -113,7 +115,9 @@ Module.register("MMM-MLB", {
     const isLive = d.gameData && d.gameData.isLive;
     const isOffseason = d.phase === "offseason";
     let labelText;
-    if (isOffseason) {
+    if (d.lockout) {
+      labelText = "MLB LOCKOUT";
+    } else if (isOffseason) {
       labelText = d.headline || "OFFSEASON";
     } else {
       labelText = isLive ? "● LIVE" : this.dayLabel(d.gameData, d.isBeforeNoon);
@@ -127,8 +131,8 @@ Module.register("MMM-MLB", {
     wrapper.appendChild(label);
 
     // ── Game card ──────────────────────────────────────────
-    if (isOffseason) {
-      // No game card in the offseason — the context line and insight carry it
+    if (isOffseason || d.lockout) {
+      // No game card in the offseason or a lockout — the context line and insight/counter carry it
     } else if (d.gameData) {
       const card = document.createElement("div");
       card.className = "mlb-game-card";
@@ -215,6 +219,26 @@ Module.register("MMM-MLB", {
       const dhSuffix = lg.doubleHeader ? ` (G${lg.gameNumber})` : "";
       lgEl.textContent = `Last Game${dhSuffix}: ${lg.awayTeamAbbr} ${lg.awayScore} – ${lg.homeTeamAbbr} ${lg.homeScore}`;
       wrapper.appendChild(lgEl);
+    }
+
+    // ── Lockout day counter (replaces the AI insight) ──────
+    if (d.lockout) {
+      const divider = document.createElement("div");
+      divider.className = "mlb-divider";
+      wrapper.appendChild(divider);
+
+      const countEl = document.createElement("div");
+      countEl.className = "mlb-lockout-count";
+      countEl.textContent = `DAY ${d.lockout.day}`;
+      wrapper.appendChild(countEl);
+
+      const [y, m, day] = d.lockout.start.split("-").map(Number);
+      const startText = new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+      const subEl = document.createElement("div");
+      subEl.className = "mlb-lockout-sub";
+      subEl.textContent = `Players locked out since ${startText}. No signings or trades until there's a new CBA.`;
+      wrapper.appendChild(subEl);
+      return wrapper;
     }
 
     // ── AI insight ─────────────────────────────────────────

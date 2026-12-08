@@ -638,6 +638,38 @@ const OFFSEASON_ANGLES = [
   fav => `the ${fav} payroll / luxury-tax picture, coaching staff, or front-office changes`,
 ];
 
+// ── Lockout ──
+// While players are locked out there's no news to analyze, so the card shows a day
+// counter and Claude isn't called. MLB freezes major-league signings and trades during
+// a lockout, so a burst of them marks the end: through the 2021–22 lockout no 3-day
+// window had more than 1, and the first 3 days after it ended had 12.
+const LOCKOUT_END_MIN_MOVES = 4;
+const LOCKOUT_END_WINDOW_DAYS = 3;
+const LOCKOUT_ENDED_NOTE_DAYS = 14;   // mention the end in the AI prompt this long afterwards
+
+// Earliest date of a post-lockout burst of MLB-level signings/trades, or null
+function detectLockoutEnd(leagueTx, startYmd) {
+  const since = daysAgo(LOCKOUT_END_WINDOW_DAYS - 1);
+  const recent = leagueTx.filter(t => (t.date || "").slice(0, 10) >= since && (t.date || "").slice(0, 10) >= startYmd);
+  const moves = filterSignificantTransactions(recent, { strict: true, limit: 1000 });
+  if (moves.length < LOCKOUT_END_MIN_MOVES) return null;
+  return moves.map(t => t.date.slice(0, 10)).sort()[0];
+}
+
+// { active, start, end, day } — while active, day is the day number (the start date is
+// day 1); once over, it's how many days it lasted. `end` is the first day it's over —
+// the day signings resume, which is the day after a deal (2021–22: Mar 11 → 99 days).
+function lockoutStatus(config, cache) {
+  const start = config.lockoutStart;
+  if (!start || today() < start) return null;
+  // A detected end from an earlier lockout (before this start date) doesn't count
+  const detected = cache.lockoutEndedOn && cache.lockoutEndedOn >= start ? cache.lockoutEndedOn : null;
+  const end = config.lockoutEnd || detected;
+  const active = !end || today() < end;
+  const day = active ? 1 - daysUntil(start) : daysUntil(end) - daysUntil(start);
+  return { active, start, end: active ? null : end, day };
+}
+
 const BANNED_PHRASES = `Ban these words/phrases entirely: "clutch", "gritty", "big win", "tough loss", "grind it out", "battled hard".`;
 
 // The game-centric sections (live / final / upcoming) — shared by the regular
@@ -688,6 +720,10 @@ function buildPrompts(ctx) {
   const favName = fav.name;
   const todayLine = `Today is ${new Date().toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" })}.`;
   const sections = [todayLine];
+  const lo = ctx.lockout;
+  if (lo && !lo.active && daysUntil(lo.end) > -LOCKOUT_ENDED_NOTE_DAYS) {
+    sections.push(`The MLB lockout is over — it lasted ${lo.day} days, and signings and trades resumed ${formatShortDate(lo.end)}. Moves since then are part of the post-lockout rush.`);
+  }
 
   const baseSystem = `You are writing for a passionate ${favName} fan — someone who watches most games and cares about the details. You know baseball deeply — strategy, sequencing, leverage, situational context, roster construction, contracts — and you write ABOUT specifics, not generic recaps. Keep the item_of_interest to 130 words or fewer — it's displayed on a small screen and gets cut off if it runs long. ${BANNED_PHRASES} Every sentence should contain a specific detail from the data provided.`;
 
@@ -917,6 +953,7 @@ module.exports = NodeHelper.create({
     const isBeforeNoon = new Date().getHours() < 12;
     const cache = loadCache();
     const favId = config.favoriteTeam;
+    let lockout = lockoutStatus(config, cache);
 
     // ── Where are we in the year? ──
     const phaseInfo = await determinePhase();
@@ -1000,8 +1037,19 @@ module.exports = NodeHelper.create({
     const [currentStandings, favTx, leagueTx] = await Promise.all([
       fetchStandings(standingsSeason).catch(err => { console.warn("MMM-MLB: standings:", err.message); return null; }),
       fetchTransactions(favId, phase === "offseason" ? 30 : phase === "postseason" ? 14 : 5),
-      phase === "offseason" ? fetchTransactions(null, 7) : Promise.resolve([]),
+      phase === "offseason" || lockout?.active ? fetchTransactions(null, 7) : Promise.resolve([]),
     ]);
+
+    // ── Has the lockout ended? (league-wide signings/trades resuming) ──
+    let lockoutEndedOn = cache.lockoutEndedOn || null;
+    if (lockout?.active) {
+      const endDate = detectLockoutEnd(leagueTx, lockout.start);
+      if (endDate) {
+        console.log(`MMM-MLB: MLB transactions have resumed — treating the lockout as over as of ${endDate}`);
+        lockoutEndedOn = endDate;
+        lockout = lockoutStatus(config, { lockoutEndedOn });
+      }
+    }
 
     const favName = this.team?.name || resolveFavorite(favId, gameData, lastGameData).name;
     const fav = { name: favName, abbr: this.team?.abbr || "?" };
@@ -1046,18 +1094,27 @@ module.exports = NodeHelper.create({
 
     // ── AI insight ──
     const contextKey = `${phase}:${post?.favStatus || "-"}:${post?.isComplete ? "done" : "-"}`;
-    const insightResult = await getInsight({
-      config, phase, refSeason, fav, isBeforeNoon, gameData, lastGameData, liveState, recap,
-      transactions, leagueTransactions, standingsChanges, standingsContext, upcoming, post,
-      seasonEnd, nextSpring, contextKey,
-      webSearch: config.webSearch !== false,
-      recentInsights: (cache.recentInsights || []).slice(0, 4),
-      angle: phase === "offseason" ? OFFSEASON_ANGLES[(cache.angleIndex || 0) % OFFSEASON_ANGLES.length](favName) : null,
-    }, cache);
+    // During a lockout: no Claude call, the frontend shows the day counter instead.
+    // The ":lockout" key makes the first refresh after it ends call Claude right away.
+    const insightResult = lockout?.active
+      ? {
+          insight: null, standingsBullet: null, rateLimited: false,
+          usageDate: today(), usageCount: cache.usageDate === today() ? (cache.usageCount || 0) : 0,
+          contextKey: `${contextKey}:lockout`,
+        }
+      : await getInsight({
+          config, phase, refSeason, fav, isBeforeNoon, gameData, lastGameData, liveState, recap,
+          transactions, leagueTransactions, standingsChanges, standingsContext, upcoming, post,
+          seasonEnd, nextSpring, contextKey, lockout,
+          webSearch: config.webSearch !== false,
+          recentInsights: (cache.recentInsights || []).slice(0, 4),
+          angle: phase === "offseason" ? OFFSEASON_ANGLES[(cache.angleIndex || 0) % OFFSEASON_ANGLES.length](favName) : null,
+        }, cache);
 
     // ── Persist cache ──
     const madeCall = !!insightResult.fresh;
     saveCache({
+      lockoutEndedOn,
       recentInsights: madeCall && insightResult.insight
         ? [insightResult.insight, ...(cache.recentInsights || [])].slice(0, 4)
         : (cache.recentInsights || []),
@@ -1084,6 +1141,7 @@ module.exports = NodeHelper.create({
       phase,
       headline,
       contextLine,
+      lockout: lockout?.active ? { day: lockout.day, start: lockout.start } : null,
     });
   },
 });
